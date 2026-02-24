@@ -425,12 +425,58 @@ QProgressBar {{
     border-radius: 4px;
     height: 6px;
     text-align: center;
-    font-size: 0px;
+    font-size: 1px;
 }}
 
 QProgressBar::chunk {{
     background-color: {ACCENT_PURPLE};
     border-radius: 4px;
+}}
+
+/* ===== Context Menus ===== */
+QMenu {{
+    background-color: {BG_SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    padding: 4px;
+    color: {TEXT_PRIMARY};
+    font-size: 13px;
+}}
+
+QMenu::item {{
+    padding: 6px 24px 6px 12px;
+    border-radius: 4px;
+}}
+
+QMenu::item:selected {{
+    background-color: {BG_HOVER};
+}}
+
+QMenu::separator {{
+    height: 1px;
+    background-color: {BORDER_SUBTLE};
+    margin: 4px 8px;
+}}
+
+/* ===== Plain Text Edit ===== */
+QPlainTextEdit {{
+    background-color: {BG_SURFACE};
+    color: {TEXT_PRIMARY};
+    border: 1px solid {BORDER};
+    border-radius: 6px;
+    padding: 8px 12px;
+    font-size: 13px;
+    selection-background-color: rgba(167, 139, 250, 0.3);
+}}
+
+QPlainTextEdit:focus {{
+    border: 1px solid {ACCENT_PURPLE};
+}}
+
+/* ===== Dialog ===== */
+QDialog {{
+    background-color: {BG_DARK};
+    color: {TEXT_PRIMARY};
 }}
 
 /* ===== Group Box ===== */
@@ -450,5 +496,58 @@ QGroupBox::title {{
     subcontrol-position: top left;
     padding: 0 8px;
     color: {TEXT_SECONDARY};
+}}
+
+/* ===== Activity Panel ===== */
+#activity-event {{
+    background-color: {BG_CARD};
+    border: 1px solid {BORDER_SUBTLE};
+    border-radius: 4px;
+    padding: 4px 8px;
+    margin: 1px 0px;
+}}
+
+#activity-event:hover {{
+    background-color: {BG_HOVER};
+    border: 1px solid {BORDER};
+}}
+
+#activity-token-bar {{
+    background-color: {BG_SURFACE};
+    border-top: 1px solid {BORDER_SUBTLE};
+    border-radius: 0px;
+}}
+
+QCheckBox#activity-filter {{
+    color: {TEXT_SECONDARY};
+    font-size: 12px;
+    spacing: 4px;
+}}
+
+QCheckBox#activity-filter::indicator {{
+    width: 14px;
+    height: 14px;
+    border: 1px solid {BORDER};
+    border-radius: 3px;
+    background-color: {BG_SURFACE};
+}}
+
+QCheckBox#activity-filter::indicator:checked {{
+    background-color: {ACCENT_PURPLE};
+    border: 1px solid {ACCENT_PURPLE};
+}}
+
+/* ===== Unread Badge ===== */
+#unread-badge {{
+    background-color: {ACCENT_RED};
+    color: white;
+    border-radius: 10px;
+    min-width: 20px;
+    max-width: 20px;
+    min-height: 20px;
+    max-height: 20px;
+    font-size: 11px;
+    font-weight: bold;
+    qproperty-alignment: AlignCenter;
 }}
 """

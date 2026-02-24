@@ -47,25 +47,177 @@ class SwarmWatcher:
         for cb in self._callbacks:
             cb(event_type, data)
 
-    def discover_teams(self) -> list[str]:
-        """Find all team directories under ~/.claude/teams/."""
-        if not self.teams_dir.exists():
-            return []
-        return [
-            d.name for d in self.teams_dir.iterdir() if d.is_dir() and (d / "config.json").exists()
+    def discover_teams(self, session_teams: list[str] | None = None) -> list[str]:
+        """Find all team names from config dirs, task dirs, and active sessions."""
+        teams = set()
+        # Teams with config.json
+        if self.teams_dir.exists():
+            for d in self.teams_dir.iterdir():
+                if d.is_dir() and (d / "config.json").exists():
+                    teams.add(d.name)
+        # Teams with only task directories (config may have been deleted)
+        if self.tasks_dir.exists():
+            for d in self.tasks_dir.iterdir():
+                if d.is_dir() and any(d.glob("*.json")):
+                    teams.add(d.name)
+        # Teams detected from active sessions (via JSONL teamName)
+        if session_teams:
+            for name in session_teams:
+                if name:
+                    teams.add(name)
+        return sorted(teams)
+
+    def load_team(self, team_name: str, sessions: list | None = None) -> Team | None:
+        """Load a team config from disk, or reconstruct from session data."""
+        config_path = self.teams_dir / team_name / "config.json"
+        if config_path.exists():
+            try:
+                data = json.loads(config_path.read_text())
+                return Team.model_validate(data)
+            except Exception as e:
+                logger.warning(f"Failed to parse team config {config_path}: {e}")
+
+        # Fallback: reconstruct team from active session subagent data
+        if sessions:
+            return self._reconstruct_team_from_session(team_name, sessions)
+        return None
+
+    def _reconstruct_team_from_session(self, team_name: str, sessions: list) -> Team | None:
+        """Reconstruct a Team from subagent JSONL files when config.json is missing."""
+        from swarmdash.models import Agent, Team
+
+        # Find the session that belongs to this team
+        session = None
+        for s in sessions:
+            if s.team_name == team_name:
+                session = s
+                break
+        if not session or not session.session_id:
+            return None
+
+        # Find the project directory for this session
+        project_dir_name = session.project_dir_name or ""
+        if not project_dir_name and session.cwd:
+            project_dir_name = session.cwd.replace("/", "-").lstrip("-")
+
+        # Locate subagents directory
+        subagents_dir = None
+        if self.projects_dir.exists():
+            for d in self.projects_dir.iterdir():
+                if not d.is_dir():
+                    continue
+                candidate = d / session.session_id / "subagents"
+                if candidate.exists():
+                    subagents_dir = candidate
+                    break
+
+        agents = []
+        colors = [
+            "#4ade80", "#60a5fa", "#f472b6", "#facc15",
+            "#c084fc", "#fb923c", "#34d399", "#f87171",
         ]
 
-    def load_team(self, team_name: str) -> Team | None:
-        """Load a team config from disk."""
-        config_path = self.teams_dir / team_name / "config.json"
-        if not config_path.exists():
+        # Add lead agent (the main session)
+        agents.append(Agent(
+            agentId=f"lead-{session.session_id[:7]}",
+            name="lead",
+            agentType="lead",
+            color=colors[0],
+        ))
+
+        # Discover subagents from their JSONL files (newest first)
+        seen_names: dict[str, Agent] = {}
+        if subagents_dir:
+            jsonl_files = sorted(
+                subagents_dir.glob("agent-*.jsonl"),
+                key=lambda f: f.stat().st_mtime,
+                reverse=True,
+            )
+            for i, jsonl_file in enumerate(jsonl_files):
+                agent_id = jsonl_file.stem.replace("agent-", "")
+                # Skip compact files (context compaction artifacts)
+                if "compact" in agent_id:
+                    continue
+                agent_name = self._extract_agent_name(jsonl_file, agent_id)
+                # Deduplicate: keep only the newest agent per name
+                if agent_name in seen_names:
+                    continue
+                color_idx = (len(agents)) % len(colors)
+                agent = Agent(
+                    agentId=agent_id,
+                    name=agent_name,
+                    agentType="general-purpose",
+                    color=colors[color_idx],
+                )
+                seen_names[agent_name] = agent
+                agents.append(agent)
+
+        if not agents:
             return None
+
+        return Team(
+            name=team_name,
+            description=f"Reconstructed from session {session.session_id[:8]}",
+            members=agents,
+            leadAgentId=agents[0].agent_id,
+            leadSessionId=session.session_id,
+        )
+
+    @staticmethod
+    def _extract_agent_name(jsonl_path: Path, fallback: str) -> str:
+        """Extract an agent's display name from its JSONL file."""
+        import re
+
         try:
-            data = json.loads(config_path.read_text())
-            return Team.model_validate(data)
-        except Exception as e:
-            logger.warning(f"Failed to parse team config {config_path}: {e}")
-            return None
+            with open(jsonl_path) as f:
+                # Check first few lines for name patterns
+                for _ in range(10):
+                    line = f.readline()
+                    if not line:
+                        break
+                    try:
+                        data = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    msg = data.get("message", {})
+                    if not isinstance(msg, dict):
+                        continue
+                    content = msg.get("content", "")
+
+                    # Handle string content
+                    if isinstance(content, str):
+                        # Pattern 1: Your name is "agent-name"
+                        m = re.search(r'Your name is "([^"]+)"', content)
+                        if m:
+                            return m.group(1)
+                        # Pattern 2: <teammate-message teammate_id="name"
+                        m = re.search(
+                            r'teammate_id="([^"]+)"', content
+                        )
+                        if m:
+                            return m.group(1)
+
+                    # Handle list content (tool_use blocks etc.)
+                    elif isinstance(content, list):
+                        for block in content:
+                            if not isinstance(block, dict):
+                                continue
+                            text = block.get("text", "")
+                            if not text:
+                                continue
+                            m = re.search(
+                                r'Your name is "([^"]+)"', text
+                            )
+                            if m:
+                                return m.group(1)
+                            m = re.search(
+                                r'teammate_id="([^"]+)"', text
+                            )
+                            if m:
+                                return m.group(1)
+        except Exception:
+            pass
+        return fallback
 
     def load_tasks(self, team_name: str) -> list[Task]:
         """Load all tasks for a team."""
@@ -133,7 +285,9 @@ class SwarmWatcher:
                 if len(parts) < 11:
                     continue
                 args_str = " ".join(parts[10:])
-                if args_str.strip() != "claude":
+                # Match processes where the command is "claude" (with or without flags)
+                first_arg = args_str.strip().split()[0] if args_str.strip() else ""
+                if first_arg != "claude":
                     continue
                 try:
                     pid = int(parts[0])
@@ -289,6 +443,7 @@ class SwarmWatcher:
         # Check if session has an active team
         team_name = ""
         if session_id:
+            # Strategy 1: Check team configs for leadSessionId match
             for team_dir in self.teams_dir.iterdir() if self.teams_dir.exists() else []:
                 if not team_dir.is_dir():
                     continue
@@ -301,6 +456,27 @@ class SwarmWatcher:
                             break
                     except Exception:
                         pass
+
+            # Strategy 2: Check JSONL files for teamName (works even if team
+            # config was deleted). teamName can appear anywhere in the JSONL
+            # (written when a team is created mid-session), so we use binary
+            # search of the raw file content for the marker string.
+            if not team_name and candidate_dirs:
+                for cand_dir in candidate_dirs:
+                    specific = cand_dir / f"{session_id}.jsonl"
+                    others = sorted(
+                        (f for f in cand_dir.glob("*.jsonl") if f != specific),
+                        key=lambda f: f.stat().st_mtime,
+                        reverse=True,
+                    )
+                    jsonls = ([specific] if specific.exists() else []) + others
+
+                    for jsonl_file in jsonls:
+                        team_name = self._extract_team_from_jsonl(jsonl_file)
+                        if team_name:
+                            break
+                    if team_name:
+                        break
 
         return Session(
             session_id=session_id or f"pid-{pid}",
@@ -318,6 +494,44 @@ class SwarmWatcher:
             first_prompt=first_prompt,
             team_name=team_name,
         )
+
+    def find_session_jsonl(self, session_id: str, project_dir_name: str) -> Path | None:
+        """Find the JSONL file for a given session.
+
+        Looks in the projects directory for the matching project_dir_name,
+        then finds the JSONL file matching the session_id.
+        """
+        if not self.projects_dir.exists():
+            return None
+
+        # Try the exact encoded directory name (prefixed with -)
+        candidate_dirs = []
+        exact = self.projects_dir / f"-{project_dir_name}"
+        if exact.exists() and exact.is_dir():
+            candidate_dirs.append(exact)
+
+        # Also scan all project dirs for sessions-index.json match
+        for d in self.projects_dir.iterdir():
+            if not d.is_dir() or d in candidate_dirs:
+                continue
+            index_file = d / "sessions-index.json"
+            if index_file.exists():
+                try:
+                    index = json.loads(index_file.read_text())
+                    for entry in index.get("entries", []):
+                        if entry.get("sessionId") == session_id:
+                            candidate_dirs.append(d)
+                            break
+                except Exception:
+                    pass
+
+        # Look for the exact JSONL file
+        for cand_dir in candidate_dirs:
+            jsonl_path = cand_dir / f"{session_id}.jsonl"
+            if jsonl_path.exists():
+                return jsonl_path
+
+        return None
 
     # --- Write operations ---
 
@@ -431,6 +645,42 @@ class SwarmWatcher:
         )
         inbox_path.write_text(json.dumps(messages, indent=2))
 
+    def update_task(
+        self,
+        team_name: str,
+        task_id: str,
+        *,
+        subject: str | None = None,
+        description: str | None = None,
+        status: str | None = None,
+        owner: str | None = None,
+    ) -> Task | None:
+        """Update fields of an existing task. Returns updated Task or None."""
+        task_file = self.tasks_dir / team_name / f"{task_id}.json"
+        if not task_file.exists():
+            logger.warning(f"Task file not found: {task_file}")
+            return None
+        try:
+            data = json.loads(task_file.read_text())
+            if subject is not None:
+                data["subject"] = subject
+            if description is not None:
+                data["description"] = description
+            if status is not None:
+                data["status"] = status
+            if owner is not None:
+                data["owner"] = owner
+            task_file.write_text(json.dumps(data, indent=2))
+            return Task.model_validate(data)
+        except Exception as e:
+            logger.warning(f"Failed to update task {task_file}: {e}")
+            return None
+
+    def delete_task(self, team_name: str, task_id: str) -> bool:
+        """Mark task as deleted. Returns True if successful."""
+        result = self.update_task(team_name, task_id, status="deleted")
+        return result is not None
+
     # --- Agent enrichment ---
 
     def enrich_agents_with_tasks(self, team: Team, tasks: list[Task]) -> None:
@@ -498,6 +748,43 @@ class SwarmWatcher:
                         "team_name": team_name or self._extract_team_name(path),
                     },
                 )
+
+    @staticmethod
+    def _extract_team_from_jsonl(jsonl_path: Path) -> str:
+        """Extract teamName from a JSONL file by scanning for the marker string.
+
+        Uses chunked binary reading to efficiently find teamName in large files.
+        """
+        marker = b'"teamName"'
+        chunk_size = 256 * 1024  # 256KB chunks
+        try:
+            with open(jsonl_path, "rb") as f:
+                while True:
+                    chunk = f.read(chunk_size)
+                    if not chunk:
+                        break
+                    if marker not in chunk:
+                        continue
+                    # Found marker in chunk — decode and parse the lines
+                    text = chunk.decode("utf-8", errors="replace")
+                    for line in text.splitlines():
+                        if '"teamName"' not in line:
+                            continue
+                        try:
+                            data = json.loads(line)
+                            tn = data.get("teamName", "")
+                            if tn:
+                                return tn
+                        except Exception:
+                            # Line might be split across chunks — try partial JSON
+                            import re
+
+                            m = re.search(r'"teamName"\s*:\s*"([^"]+)"', line)
+                            if m:
+                                return m.group(1)
+        except Exception:
+            pass
+        return ""
 
     def _extract_team_name(self, path: Path) -> str:
         """Extract team name from a file path like ~/.claude/teams/foo/config.json."""

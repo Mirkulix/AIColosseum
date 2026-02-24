@@ -7,6 +7,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -73,10 +74,12 @@ class AgentDetailPanel(QWidget):
     """Full detail view for a single agent with info, tasks, and messages."""
 
     back_requested = Signal()
+    message_send_requested = Signal(str, str)  # agent_name, text
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("agentDetailPanel")
+        self._current_agent_name: str = ""
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -133,6 +136,7 @@ class AgentDetailPanel(QWidget):
         """Populate the detail view for the given agent."""
         self._clear()
         self._placeholder.setVisible(False)
+        self._current_agent_name = agent.name
 
         hex_color = _resolve_color(agent.color)
 
@@ -290,7 +294,47 @@ class AgentDetailPanel(QWidget):
             mcl.addWidget(no_msgs)
 
         self._content_layout.addWidget(messages_card)
+
+        # --- Section 4: Send Message ---
+        send_card = _SectionCard("Send Message")
+        scl = send_card.content_layout()
+
+        self._msg_input = QPlainTextEdit()
+        self._msg_input.setPlaceholderText("Type a message to this agent...")
+        self._msg_input.setMaximumHeight(80)
+        self._msg_input.setObjectName("messageInput")
+        scl.addWidget(self._msg_input)
+
+        send_row = QHBoxLayout()
+        send_row.setSpacing(8)
+
+        self._send_status = QLabel("")
+        status_font = QFont()
+        status_font.setPointSize(9)
+        self._send_status.setFont(status_font)
+        self._send_status.setStyleSheet("color: #9395b0;")
+        send_row.addWidget(self._send_status, 1)
+
+        self._send_btn = QPushButton("Send Message")
+        self._send_btn.setObjectName("primary")
+        self._send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._send_btn.clicked.connect(self._on_send_message)
+        send_row.addWidget(self._send_btn)
+
+        scl.addLayout(send_row)
+
+        self._content_layout.addWidget(send_card)
         self._content_layout.addStretch()
+
+    def _on_send_message(self) -> None:
+        """Emit the message_send_requested signal and clear input."""
+        text = self._msg_input.toPlainText().strip()
+        if not text or not self._current_agent_name:
+            return
+        self.message_send_requested.emit(self._current_agent_name, text)
+        self._msg_input.clear()
+        self._send_status.setText("Message sent!")
+        self._send_status.setStyleSheet("color: #4ade80;")
 
     def _clear(self) -> None:
         """Remove all section widgets from the content layout."""

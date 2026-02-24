@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from swarmdash.models import Task, Team
+from swarmdash.models import InboxMessage, Task, Team
 from swarmdash.qt.widgets.agent_detail import AgentDetailPanel
 from swarmdash.qt.widgets.task_board import TaskBoard
 from swarmdash.qt.widgets.team_panel import TeamPanel
@@ -31,6 +31,10 @@ class TeamView(QWidget):
         self._tasks: list[Task] = []
         self._get_agent_tasks = None  # callback
         self._get_agent_messages = None  # callback
+        self._send_message_callback = None  # callback
+        self._get_messages_callback = None  # callback
+        self._update_task_callback = None  # callback
+        self._delete_task_callback = None  # callback
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -64,6 +68,38 @@ class TeamView(QWidget):
         top_bar.addWidget(self._team_info)
 
         layout.addLayout(top_bar)
+
+        # Team metadata section (collapsible)
+        self._team_meta_widget = QWidget()
+        self._team_meta_widget.setObjectName("teamMetaSection")
+        meta_layout = QVBoxLayout(self._team_meta_widget)
+        meta_layout.setContentsMargins(12, 0, 12, 8)
+        meta_layout.setSpacing(2)
+
+        self._team_description = QLabel()
+        desc_font = QFont()
+        desc_font.setPointSize(10)
+        self._team_description.setFont(desc_font)
+        self._team_description.setWordWrap(True)
+        self._team_description.setStyleSheet("color: #c0c0d0;")
+        meta_layout.addWidget(self._team_description)
+
+        self._team_lead_label = QLabel()
+        lead_font = QFont()
+        lead_font.setPointSize(10)
+        self._team_lead_label.setFont(lead_font)
+        self._team_lead_label.setStyleSheet("color: #9395b0;")
+        meta_layout.addWidget(self._team_lead_label)
+
+        self._team_created_label = QLabel()
+        created_font = QFont()
+        created_font.setPointSize(10)
+        self._team_created_label.setFont(created_font)
+        self._team_created_label.setStyleSheet("color: #9395b0;")
+        meta_layout.addWidget(self._team_created_label)
+
+        self._team_meta_widget.setVisible(False)
+        layout.addWidget(self._team_meta_widget)
 
         # Stacked widget: main view vs agent detail
         self._stack = QStackedWidget()
@@ -119,17 +155,36 @@ class TeamView(QWidget):
         get_agent_messages,
         on_team_change=None,
         on_create_task=None,
+        on_send_message=None,
+        get_messages=None,
+        on_update_task=None,
+        on_delete_task=None,
     ) -> None:
         """Set callback functions for fetching agent data."""
         self._get_agent_tasks = get_agent_tasks
         self._get_agent_messages = get_agent_messages
         self._team_change_callback = on_team_change
         self._create_task_callback = on_create_task
+        self._send_message_callback = on_send_message
+        self._get_messages_callback = get_messages
+        self._update_task_callback = on_update_task
+        self._delete_task_callback = on_delete_task
 
         if on_create_task:
             self._task_board.task_create_requested.connect(
-                lambda subj, desc: self._on_create_task(subj, desc)
+                lambda subj, desc, owner: self._on_create_task(subj, desc, owner)
             )
+
+        # Connect agent detail message sending
+        self._agent_detail.message_send_requested.connect(self._on_send_message)
+
+        # Connect task board management signals if they exist (added by Stream 2)
+        if hasattr(self._task_board, "task_status_change_requested"):
+            self._task_board.task_status_change_requested.connect(self._on_update_task_status)
+        if hasattr(self._task_board, "task_assign_requested"):
+            self._task_board.task_assign_requested.connect(self._on_assign_task)
+        if hasattr(self._task_board, "task_delete_requested"):
+            self._task_board.task_delete_requested.connect(self._on_delete_task)
 
     def update_team_list(self, teams: list[str]) -> None:
         """Update the team selector combo box."""
@@ -153,10 +208,24 @@ class TeamView(QWidget):
         has_team = team is not None
         self._stack.setVisible(has_team)
         self._placeholder.setVisible(not has_team)
+        self._team_meta_widget.setVisible(False)
 
         if team:
-            self._team_panel.set_team(team, tasks)
+            # Fetch messages for unread badges
+            messages: dict[str, list[InboxMessage]] | None = None
+            if self._get_messages_callback:
+                try:
+                    messages = self._get_messages_callback(team.name)
+                except Exception:
+                    messages = None
+
+            self._team_panel.set_team(team, tasks, messages)
             self._task_board.set_tasks(tasks)
+
+            # Provide available agent names to task board (for Stream 2 assignment)
+            if hasattr(self._task_board, "set_available_agents"):
+                agent_names = [a.name for a in team.members]
+                self._task_board.set_available_agents(agent_names)
 
             # Build agent color map for task board
             color_map = {}
@@ -171,11 +240,14 @@ class TeamView(QWidget):
                 f"{team.agent_count} agents \u00b7 {running} running \u00b7 {len(tasks)} tasks"
             )
 
-    def _on_create_task(self, subject: str, description: str) -> None:
+            # Update team metadata section
+            self._update_team_metadata(team)
+
+    def _on_create_task(self, subject: str, description: str, owner: str = "") -> None:
         """Forward task creation to the callback with the current team name."""
         team_name = self._team_combo.currentText()
         if team_name and self._create_task_callback:
-            self._create_task_callback(team_name, subject, description)
+            self._create_task_callback(team_name, subject, description, owner)
 
     def _on_team_selected(self, team_name: str) -> None:
         if team_name and self._team_change_callback:
@@ -194,6 +266,68 @@ class TeamView(QWidget):
 
         self._agent_detail.set_agent(agent, tasks, messages)
         self._stack.setCurrentIndex(1)
+
+    def _on_send_message(self, agent_name: str, text: str) -> None:
+        """Forward message send to the callback with the current team name."""
+        team_name = self._team_combo.currentText()
+        if team_name and self._send_message_callback:
+            self._send_message_callback(team_name, agent_name, text)
+
+    def _on_update_task_status(self, task_id: str, new_status: str) -> None:
+        """Forward task status change to the callback."""
+        team_name = self._team_combo.currentText()
+        if team_name and self._update_task_callback:
+            self._update_task_callback(team_name, task_id, status=new_status)
+
+    def _on_assign_task(self, task_id: str, owner: str) -> None:
+        """Forward task assignment to the callback."""
+        team_name = self._team_combo.currentText()
+        if team_name and self._update_task_callback:
+            self._update_task_callback(team_name, task_id, owner=owner)
+
+    def _on_delete_task(self, task_id: str) -> None:
+        """Forward task deletion to the callback."""
+        team_name = self._team_combo.currentText()
+        if team_name and self._delete_task_callback:
+            self._delete_task_callback(team_name, task_id)
+
+    def _update_team_metadata(self, team: Team) -> None:
+        """Update the collapsible team metadata section."""
+        has_meta = bool(team.description or team.created_at)
+        self._team_meta_widget.setVisible(has_meta)
+
+        if team.description:
+            self._team_description.setText(team.description)
+            self._team_description.setVisible(True)
+        else:
+            self._team_description.setVisible(False)
+
+        # Find lead agent name
+        if team.lead_agent_id:
+            lead_name = None
+            for member in team.members:
+                if member.agent_id == team.lead_agent_id:
+                    lead_name = member.name
+                    break
+            if lead_name:
+                self._team_lead_label.setText(f"Lead: {lead_name}")
+                self._team_lead_label.setVisible(True)
+            else:
+                self._team_lead_label.setVisible(False)
+        else:
+            self._team_lead_label.setVisible(False)
+
+        if team.created_at:
+            from datetime import datetime, timezone
+
+            try:
+                dt = datetime.fromtimestamp(team.created_at / 1000, tz=timezone.utc)
+                self._team_created_label.setText(f"Created: {dt.strftime('%Y-%m-%d %H:%M UTC')}")
+                self._team_created_label.setVisible(True)
+            except (OSError, ValueError):
+                self._team_created_label.setVisible(False)
+        else:
+            self._team_created_label.setVisible(False)
 
     def _show_main(self) -> None:
         """Switch back to the main team/tasks view."""

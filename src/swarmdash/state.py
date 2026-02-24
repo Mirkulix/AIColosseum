@@ -40,7 +40,8 @@ class SwarmState:
 
     def discover_team(self) -> str | None:
         """Auto-discover the first available team."""
-        teams = self.watcher.discover_teams()
+        session_teams = [s.team_name for s in self.sessions if s.team_name]
+        teams = self.watcher.discover_teams(session_teams=session_teams)
         if teams:
             return teams[0]
         return None
@@ -58,7 +59,7 @@ class SwarmState:
             self.messages = {}
             return
 
-        self.team = self.watcher.load_team(self._team_name)
+        self.team = self.watcher.load_team(self._team_name, sessions=self.sessions)
         self.tasks = self.watcher.load_tasks(self._team_name)
 
         if self.team:

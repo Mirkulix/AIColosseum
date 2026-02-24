@@ -264,6 +264,7 @@ class SessionDetailPanel(QWidget):
 
         open_btn = QPushButton("Open Team View")
         open_btn.setObjectName("openTeamButton")
+        open_btn.clicked.connect(self._on_open_team_view)
         fields["open_btn"] = open_btn
         layout.addWidget(open_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
@@ -327,6 +328,10 @@ class SessionDetailPanel(QWidget):
 
         return _create_card("Send Prompt", content)
 
+    def _on_open_team_view(self) -> None:
+        if self._session and self._session.team_name:
+            self.team_view_requested.emit(self._session.team_name)
+
     def _on_send_prompt(self) -> None:
         if not self._session:
             return
@@ -386,17 +391,6 @@ class SessionDetailPanel(QWidget):
 
         # Send Prompt card - always visible when session is selected
         self._send_prompt_card.setVisible(True)
-
-        # Connect "Open Team View" button
-        open_btn: QPushButton = self._team_fields["open_btn"]  # type: ignore[assignment]
-        try:
-            open_btn.clicked.disconnect()
-        except RuntimeError:
-            pass
-        if has_team:
-            open_btn.clicked.connect(
-                lambda: self.team_view_requested.emit(session.team_name)
-            )
 
     def append_prompt_output(self, line: str) -> None:
         """Append a line of streamed output from the prompt subprocess."""

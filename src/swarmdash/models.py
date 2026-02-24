@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import Enum
 from typing import Any
 
@@ -126,3 +127,22 @@ class Team(BaseModel):
             if agent.name == name:
                 return agent
         return None
+
+
+class TokenUsage(BaseModel):
+    """Token usage counters from Claude API responses."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
+
+
+class ActivityEvent(BaseModel):
+    """A single parsed event from a session JSONL file."""
+
+    timestamp: datetime | None = None
+    event_type: str  # "tool_call", "text", "progress", "turn_complete", "token_usage"
+    summary: str  # Human-readable one-liner
+    details: dict[str, Any] = Field(default_factory=dict)
+    session_id: str = ""

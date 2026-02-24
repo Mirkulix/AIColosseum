@@ -38,9 +38,7 @@ class PromptWorker(QThread):
 
     def run(self) -> None:
         try:
-            proc = self._watcher.send_prompt_to_session(
-                self._session_id, self._prompt, self._cwd
-            )
+            proc = self._watcher.send_prompt_to_session(self._session_id, self._prompt, self._cwd)
             for line in proc.stdout:  # type: ignore[union-attr]
                 self.output_line.emit(line.rstrip("\n"))
             proc.wait()
@@ -65,8 +63,18 @@ class SwarmDataBridge(QObject):
     prompt_completed = Signal(str, int)  # session_id, return_code
     prompt_error = Signal(str, str)  # session_id, message
 
+    # Refresh lifecycle signal
+    refreshed = Signal()  # emitted after each successful refresh
+
     # Task creation signal
     task_created = Signal(str, object)  # team_name, Task
+
+    # Task management signals
+    task_updated = Signal(str, object)  # team_name, Task
+    task_deleted = Signal(str, str)  # team_name, task_id
+
+    # Message sent signal
+    message_sent = Signal(str, str)  # team_name, agent_name
 
     def __init__(
         self,
@@ -98,6 +106,15 @@ class SwarmDataBridge(QObject):
 
     def stop(self) -> None:
         self._timer.stop()
+        for worker in list(self._prompt_workers.values()):
+            worker.wait(2000)
+        self._prompt_workers.clear()
+
+    def force_refresh(self) -> None:
+        """Perform an immediate refresh and restart the timer."""
+        self._timer.stop()
+        self._refresh()
+        self._timer.start()
 
     def set_team(self, team_name: str | None) -> None:
         """Switch the observed team and force a refresh."""
@@ -110,8 +127,19 @@ class SwarmDataBridge(QObject):
     def get_agent_messages(self, agent_name: str) -> list[InboxMessage]:
         return self._state.get_agent_messages(agent_name)
 
+    def get_all_agent_messages(self, team_name: str) -> dict[str, list[InboxMessage]]:
+        """Get all agent messages for the current team."""
+        return dict(self._state.messages)
+
     def get_available_teams(self) -> list[str]:
-        return self._state.watcher.discover_teams()
+        session_teams = [
+            s.team_name for s in self._state.sessions if s.team_name
+        ]
+        return self._state.watcher.discover_teams(session_teams=session_teams)
+
+    def find_session_jsonl(self, session_id: str, project_dir_name: str) -> Path | None:
+        """Find the JSONL file for a session. Delegates to watcher."""
+        return self._state.watcher.find_session_jsonl(session_id, project_dir_name)
 
     def send_prompt(self, session_id: str, prompt: str) -> None:
         """Send a prompt to a running Claude Code session."""
@@ -129,14 +157,10 @@ class SwarmDataBridge(QObject):
                 cwd = s.cwd
                 break
 
-        worker = PromptWorker(
-            self._state.watcher, session_id, prompt, cwd=cwd, parent=self
-        )
+        worker = PromptWorker(self._state.watcher, session_id, prompt, cwd=cwd, parent=self)
         sid = session_id  # capture for lambdas
         worker.output_line.connect(lambda line: self.prompt_output.emit(sid, line))
-        worker.finished_signal.connect(
-            lambda rc: self._on_prompt_done(sid, rc)
-        )
+        worker.finished_signal.connect(lambda rc: self._on_prompt_done(sid, rc))
         worker.error_signal.connect(lambda msg: self.prompt_error.emit(sid, msg))
 
         self._prompt_workers[session_id] = worker
@@ -157,14 +181,36 @@ class SwarmDataBridge(QObject):
         except Exception as e:
             logger.exception(f"Failed to create task: {e}")
 
-    def send_message_to_agent(
-        self, team_name: str, agent_name: str, text: str
+    def update_task(
+        self,
+        team_name: str,
+        task_id: str,
+        **kwargs,
     ) -> None:
+        """Update an existing task's fields."""
+        try:
+            task = self._state.watcher.update_task(team_name, task_id, **kwargs)
+            if task:
+                self.task_updated.emit(team_name, task)
+                self._refresh()
+        except Exception as e:
+            logger.exception(f"Failed to update task: {e}")
+
+    def delete_task(self, team_name: str, task_id: str) -> None:
+        """Mark a task as deleted."""
+        try:
+            success = self._state.watcher.delete_task(team_name, task_id)
+            if success:
+                self.task_deleted.emit(team_name, task_id)
+                self._refresh()
+        except Exception as e:
+            logger.exception(f"Failed to delete task: {e}")
+
+    def send_message_to_agent(self, team_name: str, agent_name: str, text: str) -> None:
         """Send a message to an agent's inbox."""
         try:
-            self._state.watcher.send_inbox_message(
-                team_name, agent_name, "swarmdash", text
-            )
+            self._state.watcher.send_inbox_message(team_name, agent_name, "swarmdash", text)
+            self.message_sent.emit(team_name, agent_name)
             self._refresh()
         except Exception as e:
             logger.exception(f"Failed to send message: {e}")
@@ -184,3 +230,5 @@ class SwarmDataBridge(QObject):
         # Emit discovered teams so the selector can update
         teams = self.get_available_teams()
         self.teams_discovered.emit(teams)
+
+        self.refreshed.emit()

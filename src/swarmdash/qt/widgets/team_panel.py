@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from swarmdash.models import Agent, AgentStatus, Task, Team
+from swarmdash.models import Agent, AgentStatus, InboxMessage, Task, Team
 
 AGENT_COLORS: dict[str, str] = {
     "blue": "#60a5fa",
@@ -89,6 +89,13 @@ class AgentCard(QWidget):
 
         top_row.addStretch()
 
+        # Unread message badge (hidden by default)
+        self._unread_badge = QLabel("0")
+        self._unread_badge.setObjectName("unread-badge")
+        self._unread_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._unread_badge.setVisible(False)
+        top_row.addWidget(self._unread_badge)
+
         # Status badge (colored pill)
         status_color = STATUS_COLORS.get(agent.status, DEFAULT_COLOR)
         status_text = STATUS_LABELS.get(agent.status, "Unknown")
@@ -99,8 +106,7 @@ class AgentCard(QWidget):
         badge_font.setPointSize(9)
         badge.setFont(badge_font)
         badge.setStyleSheet(
-            f"background: {status_color}; color: #1e1e2e; "
-            f"border-radius: 8px; padding: 2px 10px;"
+            f"background: {status_color}; color: #1e1e2e; border-radius: 8px; padding: 2px 10px;"
         )
         top_row.addWidget(badge)
 
@@ -135,6 +141,14 @@ class AgentCard(QWidget):
 
         outer.addLayout(content, 1)
 
+    def set_unread_count(self, count: int) -> None:
+        """Show or hide the unread badge with the given count."""
+        if count > 0:
+            self._unread_badge.setText(str(count))
+            self._unread_badge.setVisible(True)
+        else:
+            self._unread_badge.setVisible(False)
+
     @property
     def agent(self) -> Agent:
         return self._agent
@@ -155,6 +169,7 @@ class TeamPanel(QWidget):
         self.setObjectName("teamPanel")
 
         self._cards: list[AgentCard] = []
+        self._cards_by_name: dict[str, AgentCard] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -186,7 +201,12 @@ class TeamPanel(QWidget):
         self._scroll.setWidget(self._container)
         layout.addWidget(self._scroll)
 
-    def set_team(self, team: Team, tasks: list[Task]) -> None:
+    def set_team(
+        self,
+        team: Team,
+        tasks: list[Task],
+        messages: dict[str, list[InboxMessage]] | None = None,
+    ) -> None:
         """Populate the panel with agent cards for the given team."""
         # Clear existing cards
         self._clear()
@@ -204,7 +224,13 @@ class TeamPanel(QWidget):
             card = AgentCard(agent, agent_tasks)
             card.clicked.connect(lambda name=agent.name: self.agent_selected.emit(name))
             self._cards.append(card)
+            self._cards_by_name[agent.name] = card
             self._inner_layout.addWidget(card)
+
+            # Set unread badge count if messages provided
+            if messages and agent.name in messages:
+                unread = sum(1 for m in messages[agent.name] if not m.read)
+                card.set_unread_count(unread)
 
         self._inner_layout.addStretch()
 
@@ -214,6 +240,7 @@ class TeamPanel(QWidget):
             self._inner_layout.removeWidget(card)
             card.deleteLater()
         self._cards.clear()
+        self._cards_by_name.clear()
 
         # Remove stretch items
         while self._inner_layout.count() > 1:

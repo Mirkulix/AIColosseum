@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -42,6 +43,8 @@ class SidebarButton(QPushButton):
 class SwarmDashWindow(QMainWindow):
     """Main application window with sidebar navigation and stacked panels."""
 
+    refresh_requested = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("SwarmDash")
@@ -51,7 +54,16 @@ class SwarmDashWindow(QMainWindow):
         self._sidebar_buttons: list[SidebarButton] = []
         self._panel_count = 0
 
+        self._elapsed = QElapsedTimer()
+        self._elapsed.start()
+
         self._build_ui()
+
+        # Timer to update the countdown label every second
+        self._countdown_timer = QTimer(self)
+        self._countdown_timer.setInterval(1000)
+        self._countdown_timer.timeout.connect(self._update_countdown)
+        self._countdown_timer.start()
 
     def _build_ui(self) -> None:
         # Central widget container
@@ -111,9 +123,37 @@ class SwarmDashWindow(QMainWindow):
         self._status_bar.addWidget(self._status_active)
         self._status_bar.addWidget(self._status_teams)
 
+        # Refresh indicator (right-aligned, before version label)
+        self._refresh_label = QLabel("Refreshed just now")
+        self._refresh_label.setStyleSheet("color: #808098; padding: 0 8px;")
+        self._status_bar.addPermanentWidget(self._refresh_label)
+
+        refresh_btn = QPushButton("Refresh")
+        refresh_btn.setObjectName("refreshBtn")
+        refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_btn.setFixedHeight(22)
+        refresh_btn.clicked.connect(self.refresh_requested.emit)
+        self._status_bar.addPermanentWidget(refresh_btn)
+
         # Right-aligned version label
         version_label = QLabel("SwarmDash v0.1.0")
         self._status_bar.addPermanentWidget(version_label)
+
+        self._setup_shortcuts()
+
+    def _setup_shortcuts(self) -> None:
+        """Register keyboard shortcuts for panel switching."""
+        ctrl_1 = QShortcut(QKeySequence("Ctrl+1"), self)
+        ctrl_1.activated.connect(lambda: self.set_view(0))
+
+        ctrl_2 = QShortcut(QKeySequence("Ctrl+2"), self)
+        ctrl_2.activated.connect(lambda: self.set_view(1))
+
+        ctrl_3 = QShortcut(QKeySequence("Ctrl+3"), self)
+        ctrl_3.activated.connect(lambda: self.set_view(2))
+
+        ctrl_r = QShortcut(QKeySequence("Ctrl+R"), self)
+        ctrl_r.activated.connect(self.refresh_requested.emit)
 
     def add_panel(self, widget: QWidget, icon: str, label: str) -> int:
         """Register a panel in the stacked widget with a sidebar button.
@@ -142,6 +182,21 @@ class SwarmDashWindow(QMainWindow):
         self._stack.setCurrentIndex(index)
         for i, btn in enumerate(self._sidebar_buttons):
             btn.active = (i == index)
+
+    def reset_refresh_countdown(self) -> None:
+        """Reset the elapsed timer after a refresh completes."""
+        self._elapsed.restart()
+        self._refresh_label.setText("Refreshed just now")
+
+    def _update_countdown(self) -> None:
+        """Update the countdown label with time since last refresh."""
+        elapsed_s = self._elapsed.elapsed() // 1000
+        if elapsed_s < 1:
+            self._refresh_label.setText("Refreshed just now")
+        elif elapsed_s == 1:
+            self._refresh_label.setText("Refreshed 1s ago")
+        else:
+            self._refresh_label.setText(f"Refreshed {elapsed_s}s ago")
 
     def update_status(
         self,
